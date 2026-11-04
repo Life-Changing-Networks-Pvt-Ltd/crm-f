@@ -190,6 +190,49 @@ export default function UnifiedLeadDetails() {
   const [calling, setCalling] = useState(false)
   const [savingNotificationChannel, setSavingNotificationChannel] = useState<"email" | "whatsapp" | null>(null)
   const activityContainerRef = useRef<HTMLDivElement>(null)
+  const [dismissedActivityKeys, setDismissedActivityKeys] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem(`dismissed_activities_${id}`)
+      return saved ? new Set(JSON.parse(saved)) : new Set()
+    } catch {
+      return new Set()
+    }
+  })
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`dismissed_activities_${id}`)
+      setDismissedActivityKeys(saved ? new Set(JSON.parse(saved)) : new Set())
+    } catch {
+      setDismissedActivityKeys(new Set())
+    }
+  }, [id])
+
+  const handleDeleteActivityItem = async (key: string) => {
+    const result = await Swal.fire({
+      title: "Delete Comment?",
+      text: "Are you sure you want to delete this comment?",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#ef4444",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Delete",
+      cancelButtonText: "Cancel",
+    })
+    if (!result.isConfirmed) return
+
+    setDismissedActivityKeys((current) => {
+      const next = new Set(current)
+      next.add(key)
+      try {
+        localStorage.setItem(`dismissed_activities_${id}`, JSON.stringify(Array.from(next)))
+      } catch (e) {
+        console.error(e)
+      }
+      return next
+    })
+    toast.success("Comment removed from view")
+  }
   const canCallLeads = can(currentUser, "calls.manage")
   const canViewCalls = can(currentUser, "calls.view")
   const canChangeLeadStatus = can(currentUser, "leads.change_status")
@@ -261,10 +304,12 @@ export default function UnifiedLeadDetails() {
     try {
       const response = await api.get(`/leads/unified/${leadType}/${id}/activity`)
       const activity = response.data.data || {}
+      const statusHistory = activity.statusHistory || []
+      const statusComments = activity.statusComments || statusHistory.filter((item: any) => Boolean(item.comment && item.comment.trim()))
       setLead((current: any) => current ? ({
         ...current,
-        statusHistory: activity.statusHistory || [],
-        statusComments: activity.statusComments || [],
+        statusHistory,
+        statusComments,
         messages: activity.messages || [],
         comments: activity.comments || [],
       }) : current)
@@ -664,15 +709,40 @@ export default function UnifiedLeadDetails() {
       createdBy: item.createdBy,
       status: item.sourceStatus || "Follow Up",
     })),
+    ...(lead?.statusHistory || []).map((item: any) => ({
+      ...item,
+      activityType: "status-change",
+      text: item.comment || (item.entryType === "status_change" && item.oldStatus && item.oldStatus !== item.newStatus ? `Status changed to ${item.newStatus}` : ""),
+      createdAt: item.changedAt || item.createdAt,
+      createdBy: item.changedBy || item.createdBy,
+      status: item.newStatus,
+    })),
     ...(lead?.comments || []).map((item: any) => ({
       ...item,
       activityType: "general-note",
     })),
+    ...(lead?.messages || []).map((item: any) => ({
+      ...item,
+      activityType: "lead-message",
+      text: item.body || item.preview || item.subject,
+      createdAt: item.createdAt,
+      createdBy: item.createdBy,
+      status: item.channel === "whatsapp" ? "WhatsApp" : "Email",
+    })),
   ]
-    .filter((item: any) => item.text?.trim())
+    .filter((item: any) => {
+      if (!item.text?.trim()) return false
+      const key = item._id ? String(item._id) : `${item.createdAt || item.changedAt}-${item.text}`
+      return !dismissedActivityKeys.has(key)
+    })
     .sort((left: any, right: any) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime())
   const selectedStatusComments = (lead?.statusComments || [])
-    .filter((item: any) => item.newStatus === selectedStatus && item.comment?.trim())
+    .filter((item: any) => {
+      const matchStatus = (item.newStatus === selectedStatus || item.status === selectedStatus) && item.comment?.trim()
+      if (!matchStatus) return false
+      const key = item._id ? String(item._id) : (item.changedAt || item.createdAt) + '-' + item.comment
+      return !dismissedActivityKeys.has(key)
+    })
   const hasSavedStatusDetails = lead?.statusDetails?.status === selectedStatus
     && Boolean(lead.statusDetails.savedAt)
 
@@ -855,6 +925,7 @@ export default function UnifiedLeadDetails() {
                   isSaved={hasSavedStatusDetails}
                   savedComments={selectedStatusComments}
                   onSave={handleSaveStatusDetails}
+                  onDeleteComment={handleDeleteActivityItem}
                 />
               )}
               {canChangeLeadStatus && leadType !== "Company" && selectedStatus !== "Demo follow-up" && (
@@ -866,6 +937,7 @@ export default function UnifiedLeadDetails() {
                   isSaved={hasSavedStatusDetails}
                   savedComments={selectedStatusComments}
                   onSave={handleSaveStatusDetails}
+                  onDeleteComment={handleDeleteActivityItem}
                 />
               )}
             </CardContent>
@@ -897,16 +969,27 @@ export default function UnifiedLeadDetails() {
             ) : (
               <div className="space-y-3">
                 {globalActivityItems.map((item: any, index: number) => {
-                  const authorId = item.createdBy?._id || item.createdBy
-                  const author = authorId === currentUser?._id ? "You" : item.createdBy?.name || "User"
+                  const authorId = item.createdBy?._id || item.createdBy || item.changedBy?._id || item.changedBy
+                  const author = authorId === currentUser?._id ? "You" : item.createdBy?.name || item.changedBy?.name || "User"
                   const isOwnNote = authorId === currentUser?._id
+                  const itemKey = item._id ? String(item._id) : `${item.createdAt || item.changedAt}-${item.text}`
                   return (
-                    <div key={`${item._id || item.createdAt}-${index}`} className={`flex ${isOwnNote ? "justify-end" : "justify-start"}`}>
-                      <div className={`max-w-[88%] rounded-2xl border px-4 py-3 shadow-sm sm:max-w-[75%] ${isOwnNote ? "rounded-br-md border-primary/20 bg-primary/10" : "rounded-bl-md bg-background"}`}>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {item.activityType !== "general-note" && (
-                            <Badge variant="outline" className="bg-background/70">{item.status}</Badge>
-                          )}
+                    <div key={`${itemKey}-${index}`} className={`flex ${isOwnNote ? "justify-end" : "justify-start"}`}>
+                      <div className={`relative max-w-[88%] rounded-2xl border px-4 py-3 shadow-sm sm:max-w-[75%] ${isOwnNote ? "rounded-br-md border-primary/20 bg-primary/10" : "rounded-bl-md bg-background"}`}>
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.activityType !== "general-note" && (
+                              <Badge variant="outline" className="bg-background/70">{item.status}</Badge>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteActivityItem(itemKey)}
+                            className="rounded p-1 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-destructive"
+                            title="Delete comment from view"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </div>
 
                         <div className="mt-2 text-sm">
@@ -1470,6 +1553,7 @@ function SimpleStatusNotePanel({
   isSaved,
   savedComments,
   onSave,
+  onDeleteComment,
 }: {
   status: string
   note: string
@@ -1478,6 +1562,7 @@ function SimpleStatusNotePanel({
   isSaved: boolean
   savedComments: any[]
   onSave: () => void
+  onDeleteComment?: (key: string) => void
 }) {
   return (
     <div className="space-y-4 border-t pt-5">
@@ -1495,7 +1580,7 @@ function SimpleStatusNotePanel({
             disabled={saving}
           />
         </Field>
-        <SavedStatusComments comments={savedComments} />
+        <SavedStatusComments comments={savedComments} onDelete={onDeleteComment} />
       </div>
       <div className="flex justify-end">
         <Button className="w-fit px-5" onClick={onSave} disabled={saving}>
@@ -1515,6 +1600,7 @@ function StatusDetailsPanel({
   isSaved,
   savedComments,
   onSave,
+  onDeleteComment,
 }: {
   status: string
   details: StatusDetailsForm
@@ -1523,6 +1609,7 @@ function StatusDetailsPanel({
   isSaved: boolean
   savedComments: any[]
   onSave: () => void
+  onDeleteComment?: (key: string) => void
 }) {
   const update = (field: keyof StatusDetailsForm, value: string) => {
     setDetails((current) => ({ ...current, [field]: value }))
@@ -1561,7 +1648,7 @@ function StatusDetailsPanel({
               </Button>
             </div>
           </div>
-          <SavedStatusComments comments={savedComments} tall />
+          <SavedStatusComments comments={savedComments} tall onDelete={onDeleteComment} />
         </div>
       </div>
     )
@@ -1659,7 +1746,7 @@ function StatusDetailsPanel({
             disabled={saving}
           />
         </Field>
-        <SavedStatusComments comments={savedComments} />
+        <SavedStatusComments comments={savedComments} onDelete={onDeleteComment} />
       </div>
 
       <div className="flex justify-end">
@@ -1672,7 +1759,15 @@ function StatusDetailsPanel({
   )
 }
 
-function SavedStatusComments({ comments, tall = false }: { comments: any[]; tall?: boolean }) {
+function SavedStatusComments({
+  comments,
+  tall = false,
+  onDelete,
+}: {
+  comments: any[]
+  tall?: boolean
+  onDelete?: (key: string) => void
+}) {
   return (
     <Field label="Saved Comments">
       <div className={`${tall ? "h-[236px]" : "h-[180px]"} overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 text-sm`}>
@@ -1680,14 +1775,29 @@ function SavedStatusComments({ comments, tall = false }: { comments: any[]; tall
           <p className="text-muted-foreground">No saved comments yet.</p>
         ) : (
           <div className="divide-y">
-            {comments.map((item, index) => (
-              <div key={item._id || `${item.changedAt}-${index}`} className="space-y-1 py-2 first:pt-0">
-                <p className="whitespace-pre-wrap break-words">{item.comment}</p>
-                <p className="text-[11px] text-muted-foreground">
-                  {item.changedBy?.name || "User"} • {new Date(item.changedAt || item.createdAt).toLocaleString()}
-                </p>
-              </div>
-            ))}
+            {comments.map((item, index) => {
+              const itemKey = item._id ? String(item._id) : (item.changedAt || item.createdAt) + '-' + item.comment
+              return (
+                <div key={itemKey + '-' + index} className="space-y-1 py-2 first:pt-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="whitespace-pre-wrap break-words">{item.comment}</p>
+                    {onDelete && (
+                      <button
+                        type="button"
+                        onClick={() => onDelete(itemKey)}
+                        className="shrink-0 rounded p-1 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-destructive"
+                        title="Delete comment from view"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {item.changedBy?.name || item.createdBy?.name || "User"} • {new Date(item.changedAt || item.createdAt).toLocaleString()}
+                  </p>
+                </div>
+              )
+            })}
           </div>
         )}
       </div>
