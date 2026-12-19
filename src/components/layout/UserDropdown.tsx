@@ -16,13 +16,15 @@ import {
 import { logoutUser } from "@/store/slices/authSlice"
 import type { RootState } from "@/store"
 import { clearPersistedQueryCache } from "@/lib/queryClient"
+import api from "@/services/api"
 
 export function UserDropdown() {
   const navigate = useNavigate()
   const dispatch = useDispatch()
   const user = useSelector((state: RootState) => state.auth.user)
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try { await api.post('/auth/logout') } catch { /* Clear local session even if the server is unavailable. */ }
     clearPersistedQueryCache()
     dispatch(logoutUser())
     navigate({ to: "/login" })

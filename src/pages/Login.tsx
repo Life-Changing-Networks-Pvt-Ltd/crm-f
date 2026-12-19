@@ -26,7 +26,8 @@ import { Loader2, Eye, EyeOff } from 'lucide-react';
 
 const loginSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
+  password: z.string().optional(),
+  otp: z.string().optional(),
   rememberMe: z.boolean().default(false).optional(),
 });
 
@@ -35,6 +36,7 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [method, setMethod] = useState<'email' | 'password' | 'otp'>('email');
   const navigate = useNavigate();
   const dispatch = useDispatch();
 
@@ -43,6 +45,7 @@ const Login = () => {
     defaultValues: {
       email: '',
       password: '',
+      otp: '',
       rememberMe: false,
     },
   });
@@ -50,16 +53,27 @@ const Login = () => {
   const onSubmit = async (data: LoginFormValues) => {
     setIsLoading(true);
     try {
+      if (method === 'email') {
+        const response = await api.post('/auth/start-login', { email: data.email });
+        setMethod(response.data.data.method);
+        return;
+      }
+      if (method === 'password' && (!data.password || data.password.length < 6)) {
+        form.setError('password', { message: 'Enter your password' });
+        return;
+      }
+      if (method === 'otp' && !/^\d{6}$/.test(data.otp || '')) {
+        form.setError('otp', { message: 'Enter the 6-digit OTP' });
+        return;
+      }
       const response = await api.post('/auth/login', {
         email: data.email,
-        password: data.password,
+        ...(method === 'password' ? { password: data.password } : { otp: data.otp }),
+        rememberMe: data.rememberMe,
       });
 
       if (response.data.success) {
-        if (response.data.data?.token) {
-          localStorage.setItem('crm_token', response.data.data.token);
-        }
-        dispatch(setCredentials(response.data.data));
+        dispatch(setCredentials({ ...response.data.data, rememberMe: Boolean(data.rememberMe) }));
         Swal.fire({
           icon: 'success',
           title: 'Welcome back!',
@@ -75,6 +89,19 @@ const Login = () => {
         text: error.response?.data?.message || 'Invalid credentials or server error',
         confirmButtonColor: '#b45309',
       });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const resendOtp = async () => {
+    setIsLoading(true);
+    try {
+      await api.post('/auth/start-login', { email: form.getValues('email') });
+      form.setValue('otp', '');
+      Swal.fire({ icon: 'success', title: 'OTP sent', text: 'Check your email for the new code.' });
+    } catch (error: any) {
+      Swal.fire({ icon: 'error', title: 'Unable to resend OTP', text: error.response?.data?.message || 'Please try again.' });
     } finally {
       setIsLoading(false);
     }
@@ -147,7 +174,7 @@ const Login = () => {
               </div>
               <CardTitle className="text-3xl font-bold tracking-tight">Welcome back</CardTitle>
               <CardDescription className="text-base">
-                Enter your email and password to access your account.
+                {method === 'email' ? 'Enter your email to access your account.' : method === 'password' ? 'Enter your password to sign in.' : 'Enter the 6-digit OTP sent to your email. It is valid for 10 minutes.'}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -160,13 +187,14 @@ const Login = () => {
                       <FormItem>
                         <FormLabel>Email</FormLabel>
                         <FormControl>
-                          <Input placeholder="admin@crm.com" {...field} className="h-12 bg-background/50" />
+                          <Input type="email" autoComplete="email" placeholder="Enter your email" {...field} readOnly={method !== 'email'} className="h-12 bg-background/50" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
                     )}
                   />
-                  <FormField
+                  {method !== 'email' && <button type="button" disabled={isLoading} className="text-sm text-primary" onClick={() => { setMethod('email'); form.setValue('password', ''); form.setValue('otp', ''); form.clearErrors(); }}>Change email</button>}
+                  {method === 'password' && <FormField
                     control={form.control}
                     name="password"
                     render={({ field }) => (
@@ -192,9 +220,17 @@ const Login = () => {
                         <FormMessage />
                       </FormItem>
                     )}
-                  />
+                  />}
+                  {method === 'otp' && <FormField control={form.control} name="otp" render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Enter your OTP</FormLabel>
+                      <FormControl><Input {...field} type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit OTP" className="h-12" onChange={(event) => field.onChange(event.target.value.replace(/\D/g, '').slice(0, 6))} /></FormControl>
+                      <FormMessage />
+                      <button type="button" disabled={isLoading} onClick={resendOtp} className="text-sm text-primary hover:underline">Resend OTP</button>
+                    </FormItem>
+                  )} />}
 
-                  <div className="flex items-center justify-between">
+                  {method !== 'email' && <div className="flex items-center justify-between">
                     <FormField
                       control={form.control}
                       name="rememberMe"
@@ -212,10 +248,7 @@ const Login = () => {
                         </FormItem>
                       )}
                     />
-                    <a href="#" className="text-sm font-medium text-primary hover:underline">
-                      Forgot password?
-                    </a>
-                  </div>
+                  </div>}
 
                   <Button type="submit" className="w-full h-12 text-base font-medium" disabled={isLoading}>
                     {isLoading ? (
@@ -224,20 +257,13 @@ const Login = () => {
                         Signing in...
                       </>
                     ) : (
-                      'Sign in'
+                      method === 'email' ? 'Continue' : 'Sign in'
                     )}
                   </Button>
                 </form>
               </Form>
             </CardContent>
-            <CardFooter className="flex justify-center border-t p-6">
-              <p className="text-sm text-muted-foreground">
-                Don't have an account?{' '}
-                <a href="#" className="text-primary font-medium hover:underline">
-                  Contact Support
-                </a>
-              </p>
-            </CardFooter>
+           
           </Card>
         </motion.div>
       </div>

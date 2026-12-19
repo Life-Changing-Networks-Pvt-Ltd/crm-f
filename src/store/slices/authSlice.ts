@@ -19,19 +19,22 @@ interface AuthState {
   token: string | null;
   isAuthenticated: boolean;
   loading: boolean;
+  rememberMe: boolean;
 }
 
 const getInitialState = (): AuthState => {
   try {
-    const token = localStorage.getItem('crm_token');
-    const serializedUser = localStorage.getItem('crm_user');
-    if (serializedUser) {
+    const storage = sessionStorage.getItem('crm_token') ? sessionStorage : localStorage;
+    const token = storage.getItem('crm_token');
+    const serializedUser = storage.getItem('crm_user');
+    if (serializedUser && token) {
       const user = JSON.parse(serializedUser);
       return {
         user,
         token: token || user.token || null,
         isAuthenticated: true,
         loading: false,
+        rememberMe: storage === localStorage,
       };
     }
   } catch (error) {
@@ -42,6 +45,7 @@ const getInitialState = (): AuthState => {
     token: null,
     isAuthenticated: false,
     loading: false,
+    rememberMe: false,
   };
 };
 
@@ -51,23 +55,32 @@ const authSlice = createSlice({
   name: 'auth',
   initialState,
   reducers: {
-    setCredentials: (state, action: PayloadAction<User & { token?: string }>) => {
-      state.user = action.payload;
+    setCredentials: (state, action: PayloadAction<User & { rememberMe?: boolean }>) => {
+      const { rememberMe, ...user } = action.payload;
+      if (rememberMe !== undefined) state.rememberMe = rememberMe;
+      const storage = state.rememberMe ? localStorage : sessionStorage;
+      const other = state.rememberMe ? sessionStorage : localStorage;
+      other.removeItem('crm_token');
+      other.removeItem('crm_user');
+      state.user = user;
       if (action.payload.token) {
         state.token = action.payload.token;
-        localStorage.setItem('crm_token', action.payload.token);
+        storage.setItem('crm_token', action.payload.token);
       }
       state.isAuthenticated = true;
       state.loading = false;
-      localStorage.setItem('crm_user', JSON.stringify(action.payload));
+      storage.setItem('crm_user', JSON.stringify(user));
     },
     logoutUser: (state) => {
       state.user = null;
       state.token = null;
       state.isAuthenticated = false;
       state.loading = false;
+      state.rememberMe = false;
       localStorage.removeItem('crm_user');
       localStorage.removeItem('crm_token');
+      sessionStorage.removeItem('crm_token');
+      sessionStorage.removeItem('crm_user');
     },
     setLoading: (state, action: PayloadAction<boolean>) => {
       state.loading = action.payload;

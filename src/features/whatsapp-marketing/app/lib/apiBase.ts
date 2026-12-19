@@ -64,7 +64,7 @@ export function installWhatsAppApiFetchAdapter() {
     }
 
     const headers = new Headers(init.headers || {})
-    const token = localStorage.getItem('crm_token')
+    const token = sessionStorage.getItem('crm_token') || localStorage.getItem('crm_token')
     if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`)
     }

@@ -16,7 +16,7 @@ const PERSISTED_QUERY_ROOTS = new Set([
 
 const currentUserId = () => {
   try {
-    return JSON.parse(localStorage.getItem("crm_user") || "null")?._id || "anonymous"
+    return JSON.parse(sessionStorage.getItem("crm_user") || localStorage.getItem("crm_user") || "null")?._id || "anonymous"
   } catch {
     return "anonymous"
   }
