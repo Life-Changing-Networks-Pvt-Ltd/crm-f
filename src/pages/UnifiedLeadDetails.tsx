@@ -50,7 +50,6 @@ interface FollowUpForm {
 
 type StatusDetailsForm = {
   demoFollowUpDateTime: string
-  note: string
   productService: string
   expectedDecisionDate: string
   demoDateTime: string
@@ -80,7 +79,6 @@ const statusDetailsForm = (status: string, details?: any): StatusDetailsForm => 
   const saved = details?.status === status ? details : {}
   return {
     demoFollowUpDateTime: saved.demoFollowUpDateTime ? dateTimeInputValue(new Date(saved.demoFollowUpDateTime)) : "",
-    note: saved.note || "",
     productService: saved.productService || "",
     expectedDecisionDate: dateInputValue(saved.expectedDecisionDate),
     demoDateTime: saved.demoDateTime ? dateTimeInputValue(new Date(saved.demoDateTime)) : "",
@@ -165,7 +163,6 @@ export default function UnifiedLeadDetails() {
   const [lead, setLead] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [followUpForm, setFollowUpForm] = useState<FollowUpForm>(() => followUpFormFromLead(null))
-  const [savingFollowUp, setSavingFollowUp] = useState(false)
   const [statusDetails, setStatusDetails] = useState<StatusDetailsForm>(() => statusDetailsForm("New"))
   const [savingStatusDetails, setSavingStatusDetails] = useState(false)
   const [selectedStatus, setSelectedStatus] = useState("New")
@@ -190,49 +187,6 @@ export default function UnifiedLeadDetails() {
   const [calling, setCalling] = useState(false)
   const [savingNotificationChannel, setSavingNotificationChannel] = useState<"email" | "whatsapp" | null>(null)
   const activityContainerRef = useRef<HTMLDivElement>(null)
-  const [dismissedActivityKeys, setDismissedActivityKeys] = useState<Set<string>>(() => {
-    try {
-      const saved = localStorage.getItem(`dismissed_activities_${id}`)
-      return saved ? new Set(JSON.parse(saved)) : new Set()
-    } catch {
-      return new Set()
-    }
-  })
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(`dismissed_activities_${id}`)
-      setDismissedActivityKeys(saved ? new Set(JSON.parse(saved)) : new Set())
-    } catch {
-      setDismissedActivityKeys(new Set())
-    }
-  }, [id])
-
-  const handleDeleteActivityItem = async (key: string) => {
-    const result = await Swal.fire({
-      title: "Delete Comment?",
-      text: "Are you sure you want to delete this comment?",
-      icon: "warning",
-      showCancelButton: true,
-      confirmButtonColor: "#ef4444",
-      cancelButtonColor: "#6b7280",
-      confirmButtonText: "Delete",
-      cancelButtonText: "Cancel",
-    })
-    if (!result.isConfirmed) return
-
-    setDismissedActivityKeys((current) => {
-      const next = new Set(current)
-      next.add(key)
-      try {
-        localStorage.setItem(`dismissed_activities_${id}`, JSON.stringify(Array.from(next)))
-      } catch (e) {
-        console.error(e)
-      }
-      return next
-    })
-    toast.success("Comment removed from view")
-  }
   const canCallLeads = can(currentUser, "calls.manage")
   const canViewCalls = can(currentUser, "calls.view")
   const canChangeLeadStatus = can(currentUser, "leads.change_status")
@@ -499,15 +453,10 @@ export default function UnifiedLeadDetails() {
       })
     : ""
 
-  const handleSaveStatusDetails = async () => {
-    const comment = statusDetails.note.trim()
-    if (!comment) {
-      toast.error("Please write comment")
-      return
-    }
+  const handleSaveStatusDetails = async (comment: string) => {
     if (leadType === "Company" && selectedStatus === "Not Interested" && !statusDetails.reason) {
       toast.error("Select a reason")
-      return
+      return false
     }
     try {
       setSavingStatusDetails(true)
@@ -516,6 +465,7 @@ export default function UnifiedLeadDetails() {
         details: leadType === "Company"
           ? {
               ...statusDetails,
+              note: comment,
               ...(statusDetails.demoFollowUpDateTime
                 ? { demoFollowUpDateTime: new Date(statusDetails.demoFollowUpDateTime).toISOString() }
                 : {}),
@@ -547,19 +497,17 @@ export default function UnifiedLeadDetails() {
         statusHistory: [savedCommentEntry, ...(current.statusHistory || [])],
         statusComments: [savedCommentEntry, ...(current.statusComments || [])],
       }))
-      setStatusDetails({
-        ...statusDetailsForm(selectedStatus, response.data.data?.statusDetails),
-        note: "",
-      })
+      setStatusDetails(statusDetailsForm(selectedStatus, response.data.data?.statusDetails))
       window.dispatchEvent(new CustomEvent("follow-up-reminders-refresh"))
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["paged", "/companies/paged"] }),
         queryClient.invalidateQueries({ queryKey: ["leads", "stats"] }),
         ...(selectedStatus === "Demo follow-up" || lead?.leadStatus === "Demo follow-up" ? [queryClient.invalidateQueries({ queryKey: ["dashboard", "metrics"] })] : []),
       ])
-      toast.success(`${selectedStatus} details saved`)
+      return true
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Failed to save status details")
+      return false
     } finally {
       setSavingStatusDetails(false)
     }
@@ -595,15 +543,19 @@ export default function UnifiedLeadDetails() {
     try {
       setSavingGeneralNote(true)
       if (schedulesActivityReminder) {
-        if (selectedStatus !== lead.leadStatus) {
-          toast.error(`Save ${selectedStatus} status first`)
-          return
-        }
         if (!followUpForm.followUpDateTime) {
           toast.error("Select a follow-up date and time")
           return
         }
-        setSavingFollowUp(true)
+        if (!(new Date(followUpForm.followUpDateTime).getTime() > Date.now())) {
+          toast.error("Select a future date and time")
+          return
+        }
+        if (text.length > 4000) {
+          toast.error("Follow-up note cannot exceed 4000 characters")
+          return
+        }
+        if (statusPending && !await handleSaveStatusDetails(text)) return
         const formData = new FormData()
         formData.append("followUpRequired", "true")
         formData.append("sourceStatus", selectedStatus)
@@ -660,6 +612,10 @@ export default function UnifiedLeadDetails() {
         toast.success("Follow-up and reminder saved successfully")
         return
       }
+      if (statusPending) {
+        if (await handleSaveStatusDetails(text)) setGeneralNote("")
+        return
+      }
       const response = await api.post(`/leads/unified/${leadType}/${id}/comment`, { text })
       setLead((current: any) => ({
         ...current,
@@ -671,7 +627,6 @@ export default function UnifiedLeadDetails() {
       toast.error(err.response?.data?.message || "Failed to add note")
     } finally {
       setSavingGeneralNote(false)
-      setSavingFollowUp(false)
     }
   }
 
@@ -730,21 +685,13 @@ export default function UnifiedLeadDetails() {
       status: item.channel === "whatsapp" ? "WhatsApp" : "Email",
     })),
   ]
-    .filter((item: any) => {
-      if (!item.text?.trim()) return false
-      const key = item._id ? String(item._id) : `${item.createdAt || item.changedAt}-${item.text}`
-      return !dismissedActivityKeys.has(key)
-    })
+    .filter((item: any) => item.text?.trim())
     .sort((left: any, right: any) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime())
-  const selectedStatusComments = (lead?.statusComments || [])
-    .filter((item: any) => {
-      const matchStatus = (item.newStatus === selectedStatus || item.status === selectedStatus) && item.comment?.trim()
-      if (!matchStatus) return false
-      const key = item._id ? String(item._id) : (item.changedAt || item.createdAt) + '-' + item.comment
-      return !dismissedActivityKeys.has(key)
-    })
-  const hasSavedStatusDetails = lead?.statusDetails?.status === selectedStatus
-    && Boolean(lead.statusDetails.savedAt)
+  const statusPending = canChangeLeadStatus && (
+    selectedStatus !== lead?.leadStatus ||
+    JSON.stringify(statusDetails) !== JSON.stringify(statusDetailsForm(selectedStatus, lead?.statusDetails))
+  )
+
 
   useEffect(() => {
     const container = activityContainerRef.current
@@ -879,7 +826,7 @@ export default function UnifiedLeadDetails() {
                 <Select
                   value={selectedStatus}
                   onValueChange={handleStatusChange}
-                  disabled={!canChangeLeadStatus || savingStatusDetails || savingFollowUp}
+                  disabled={!canChangeLeadStatus || savingStatusDetails || savingGeneralNote}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue placeholder="Select Status" />
@@ -916,29 +863,63 @@ export default function UnifiedLeadDetails() {
 
               </div>
 
-              {canChangeLeadStatus && (leadType === "Company" || selectedStatus === "Demo follow-up") && (
+              {canChangeLeadStatus && leadType === "Company" && (
                 <StatusDetailsPanel
                   status={selectedStatus}
                   details={statusDetails}
                   setDetails={setStatusDetails}
                   saving={savingStatusDetails}
-                  isSaved={hasSavedStatusDetails}
-                  savedComments={selectedStatusComments}
-                  onSave={handleSaveStatusDetails}
-                  onDeleteComment={handleDeleteActivityItem}
                 />
               )}
-              {canChangeLeadStatus && leadType !== "Company" && selectedStatus !== "Demo follow-up" && (
-                <SimpleStatusNotePanel
-                  status={selectedStatus}
-                  note={statusDetails.note}
-                  onNoteChange={(note) => setStatusDetails((current) => ({ ...current, note }))}
-                  saving={savingStatusDetails}
-                  isSaved={hasSavedStatusDetails}
-                  savedComments={selectedStatusComments}
-                  onSave={handleSaveStatusDetails}
-                  onDeleteComment={handleDeleteActivityItem}
-                />
+              {schedulesActivityReminder && (
+                <div className="grid gap-3 rounded-xl border bg-muted/20 p-3 md:grid-cols-2 lg:grid-cols-4">
+                  <Field label={`${selectedStatus === "Demo Scheduled" ? "Demo" : "Follow-up"} Date & Time`}>
+                    <Input
+                      type="datetime-local"
+                      step={60}
+                      min={dateTimeInputValue(new Date())}
+                      value={followUpForm.followUpDateTime}
+                      onChange={(event) => setFollowUpForm((current) => ({ ...current, followUpDateTime: event.target.value }))}
+                      disabled={savingGeneralNote}
+                    />
+                  </Field>
+                  <Field label="Follow-up Type">
+                    <Select
+                      value={followUpForm.followUpType}
+                      onValueChange={(value) => setFollowUpForm((current) => ({ ...current, followUpType: value }))}
+                      disabled={savingGeneralNote}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {FOLLOW_UP_TYPES.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Priority">
+                    <Select
+                      value={followUpForm.followUpPriority}
+                      onValueChange={(value) => setFollowUpForm((current) => ({ ...current, followUpPriority: value }))}
+                      disabled={savingGeneralNote}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {FOLLOW_UP_PRIORITIES.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Reminder">
+                    <Select
+                      value={followUpForm.followUpReminder}
+                      onValueChange={(value) => setFollowUpForm((current) => ({ ...current, followUpReminder: value }))}
+                      disabled={savingGeneralNote}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {FOLLOW_UP_REMINDERS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
               )}
             </CardContent>
           </Card>
@@ -982,14 +963,6 @@ export default function UnifiedLeadDetails() {
                               <Badge variant="outline" className="bg-background/70">{item.status}</Badge>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteActivityItem(itemKey)}
-                            className="rounded p-1 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-destructive"
-                            title="Delete comment from view"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
                         </div>
 
                         <div className="mt-2 text-sm">
@@ -1070,58 +1043,8 @@ export default function UnifiedLeadDetails() {
               </div>
             )}
           </div>
-          {canAddLeadNotes && (
+          {(canAddLeadNotes || statusPending) && (
           <div className="space-y-3 border-t bg-background p-3">
-            {schedulesActivityReminder && (
-              <div className="grid gap-3 rounded-xl border bg-muted/20 p-3 md:grid-cols-2 lg:grid-cols-4">
-                <Field label={`${selectedStatus === "Demo Scheduled" ? "Demo" : "Follow-up"} Date & Time`}>
-                  <Input
-                    type="datetime-local"
-                    step={60}
-                    min={dateTimeInputValue(new Date())}
-                    value={followUpForm.followUpDateTime}
-                    onChange={(event) => setFollowUpForm((current) => ({ ...current, followUpDateTime: event.target.value }))}
-                    disabled={savingGeneralNote}
-                  />
-                </Field>
-                <Field label="Follow-up Type">
-                  <Select
-                    value={followUpForm.followUpType}
-                    onValueChange={(value) => setFollowUpForm((current) => ({ ...current, followUpType: value }))}
-                    disabled={savingGeneralNote}
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {FOLLOW_UP_TYPES.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field label="Priority">
-                  <Select
-                    value={followUpForm.followUpPriority}
-                    onValueChange={(value) => setFollowUpForm((current) => ({ ...current, followUpPriority: value }))}
-                    disabled={savingGeneralNote}
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {FOLLOW_UP_PRIORITIES.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field label="Reminder">
-                  <Select
-                    value={followUpForm.followUpReminder}
-                    onValueChange={(value) => setFollowUpForm((current) => ({ ...current, followUpReminder: value }))}
-                    disabled={savingGeneralNote}
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {FOLLOW_UP_REMINDERS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-            )}
             <div className="flex items-end gap-2">
               <div className="relative min-w-0 flex-1">
                 <Textarea
@@ -1545,71 +1468,16 @@ export default function UnifiedLeadDetails() {
   )
 }
 
-function SimpleStatusNotePanel({
-  status,
-  note,
-  onNoteChange,
-  saving,
-  isSaved,
-  savedComments,
-  onSave,
-  onDeleteComment,
-}: {
-  status: string
-  note: string
-  onNoteChange: (note: string) => void
-  saving: boolean
-  isSaved: boolean
-  savedComments: any[]
-  onSave: () => void
-  onDeleteComment?: (key: string) => void
-}) {
-  return (
-    <div className="space-y-4 border-t pt-5">
-      <div>
-        <p className="text-sm font-semibold">{status} Details</p>
-        <p className="text-xs text-muted-foreground">Add a comment before saving this lead status.</p>
-      </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        <Field label={`${status} Note`}>
-          <Textarea
-            value={note}
-            onChange={(event) => onNoteChange(event.target.value)}
-            placeholder="Add relevant details..."
-            className="min-h-[180px] resize-y"
-            disabled={saving}
-          />
-        </Field>
-        <SavedStatusComments comments={savedComments} onDelete={onDeleteComment} />
-      </div>
-      <div className="flex justify-end">
-        <Button className="w-fit px-5" onClick={onSave} disabled={saving}>
-          {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {isSaved ? "Update" : "Save"} {status}
-        </Button>
-      </div>
-    </div>
-  )
-}
-
 function StatusDetailsPanel({
   status,
   details,
   setDetails,
   saving,
-  isSaved,
-  savedComments,
-  onSave,
-  onDeleteComment,
 }: {
   status: string
   details: StatusDetailsForm
   setDetails: Dispatch<SetStateAction<StatusDetailsForm>>
   saving: boolean
-  isSaved: boolean
-  savedComments: any[]
-  onSave: () => void
-  onDeleteComment?: (key: string) => void
 }) {
   const update = (field: keyof StatusDetailsForm, value: string) => {
     setDetails((current) => ({ ...current, [field]: value }))
@@ -1623,42 +1491,12 @@ function StatusDetailsPanel({
     Converted: "Conversion / Payment Details",
   }
 
-  if (status === "Demo follow-up") {
-    return (
-      <div className="space-y-4 border-t pt-5">
-        <div className="grid items-start gap-4 md:grid-cols-2">
-          <div className="space-y-4">
-            <div>
-              <p className="text-sm font-semibold">Demo follow-up Details</p>
-              <p className="text-xs text-muted-foreground">Save the information relevant to the selected lead status.</p>
-            </div>
-            <Field label="Demo follow-up Note">
-              <Textarea
-                value={details.note}
-                onChange={(event) => update("note", event.target.value)}
-                placeholder="Add relevant details..."
-                className="min-h-[96px] resize-y"
-                disabled={saving}
-              />
-            </Field>
-            <div className="flex justify-end">
-              <Button className="w-fit px-5" onClick={onSave} disabled={saving}>
-                {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {isSaved ? "Update" : "Save"} {status}
-              </Button>
-            </div>
-          </div>
-          <SavedStatusComments comments={savedComments} tall onDelete={onDeleteComment} />
-        </div>
-      </div>
-    )
-  }
+  if (!titles[status] || status === "New") return null
 
   return (
     <div className="space-y-4 border-t pt-5">
       <div>
         <p className="text-sm font-semibold">{titles[status] || `${status} Details`}</p>
-        <p className="text-xs text-muted-foreground">Save the information relevant to the selected lead status.</p>
       </div>
 
       {status === "Demo Scheduled" && (
@@ -1673,7 +1511,7 @@ function StatusDetailsPanel({
             </Select>
           </Field>
           {details.demoMode === "Online" ? (
-            <Field label="Meeting Link">
+            <Field label="Meeting Link (optional)">
               <Input value={details.meetingLink} onChange={(event) => update("meetingLink", event.target.value)} placeholder="https://..." disabled={saving} />
             </Field>
           ) : (
@@ -1735,73 +1573,7 @@ function StatusDetailsPanel({
           </Field>
         </div>
       )}
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <Field label={status === "New" ? "Initial Note" : `${status} Note`}>
-          <Textarea
-            value={details.note}
-            onChange={(event) => update("note", event.target.value)}
-            placeholder="Add relevant details..."
-            className="min-h-[180px] resize-y"
-            disabled={saving}
-          />
-        </Field>
-        <SavedStatusComments comments={savedComments} onDelete={onDeleteComment} />
-      </div>
-
-      <div className="flex justify-end">
-        <Button className="w-fit px-5" onClick={onSave} disabled={saving}>
-          {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {isSaved ? "Update" : "Save"} {status}
-        </Button>
-      </div>
     </div>
-  )
-}
-
-function SavedStatusComments({
-  comments,
-  tall = false,
-  onDelete,
-}: {
-  comments: any[]
-  tall?: boolean
-  onDelete?: (key: string) => void
-}) {
-  return (
-    <Field label="Saved Comments">
-      <div className={`${tall ? "h-[236px]" : "h-[180px]"} overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 text-sm`}>
-        {comments.length === 0 ? (
-          <p className="text-muted-foreground">No saved comments yet.</p>
-        ) : (
-          <div className="divide-y">
-            {comments.map((item, index) => {
-              const itemKey = item._id ? String(item._id) : (item.changedAt || item.createdAt) + '-' + item.comment
-              return (
-                <div key={itemKey + '-' + index} className="space-y-1 py-2 first:pt-0">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="whitespace-pre-wrap break-words">{item.comment}</p>
-                    {onDelete && (
-                      <button
-                        type="button"
-                        onClick={() => onDelete(itemKey)}
-                        className="shrink-0 rounded p-1 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-destructive"
-                        title="Delete comment from view"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {item.changedBy?.name || item.createdBy?.name || "User"} • {new Date(item.changedAt || item.createdAt).toLocaleString()}
-                  </p>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </Field>
   )
 }
 
